@@ -2,6 +2,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   downloadMediaMessage,
+  fetchLatestWaWebVersion,
   getContentType,
   jidNormalizedUser,
   normalizeMessageContent,
@@ -165,6 +166,18 @@ export class BaileysService implements WhatsAppBackend {
   private async openSocket(intent: number): Promise<void> {
     const store = this.requireStore();
     const { state, saveCreds } = await store.createAuthState();
+    // The bundled protocol revision can become stale and prevent device pairing.
+    // Keep injected test sockets offline and bound the production lookup time.
+    let webVersion: UserFacingSocketConfig['version'];
+    if (!this.deps.socketFactory) {
+      const result = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(5_000) });
+      if (result.isLatest) {
+        webVersion = result.version;
+        log.info(`WhatsApp Web revision resolved: ${webVersion?.join('.')}`);
+      } else {
+        log.warn('WhatsApp Web revision lookup unavailable; using bundled revision.');
+      }
+    }
     if (intent !== this.intent || this.stopped) return;
     const generation = ++this.generation;
     const withCurrentAuth = async <T>(operation: () => T | Promise<T>): Promise<T> => {
@@ -173,6 +186,7 @@ export class BaileysService implements WhatsAppBackend {
       catch (error) { this.eventFailure(error, generation); throw error; }
     };
     const config: UserFacingSocketConfig = {
+      ...(webVersion ? { version: webVersion } : {}),
       auth: {
         creds: state.creds,
         keys: {
@@ -218,6 +232,7 @@ export class BaileysService implements WhatsAppBackend {
     on('creds.update', update => saveCreds(update));
     on('connection.update', update => {
       if (update.qr) {
+        log.info('WhatsApp QR is available for user authentication.');
         this.latestQr = update.qr;
         this.latestPairing = null;
         if (process.env.WHATSAPP_PAIRING_PHONE_NUMBER && !state.creds.registered) {
@@ -235,6 +250,7 @@ export class BaileysService implements WhatsAppBackend {
         this.latestPairing = null;
       }
       if (update.connection === 'open') {
+        log.info('WhatsApp connection authenticated and open.');
         this.ready = true;
         this.latestQr = null;
         this.latestPairing = null;
@@ -248,6 +264,7 @@ export class BaileysService implements WhatsAppBackend {
         this.latestPairing = null;
         const error = update.lastDisconnect?.error;
         const code = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
+        log.warn(`WhatsApp connection closed (status ${code ?? 'unknown'}; registered=${state.creds.registered}; retry=${this.reconnectAttempts}).`);
         if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession || code === DisconnectReason.forbidden) {
           this.invalidateSession(`WhatsApp session was invalidated (${code}). Pair this backend again.`, code !== DisconnectReason.forbidden);
         } else if (code === DisconnectReason.connectionReplaced || code === DisconnectReason.multideviceMismatch) {
