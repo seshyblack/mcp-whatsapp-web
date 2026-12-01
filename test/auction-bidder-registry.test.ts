@@ -187,7 +187,10 @@ test('opted-in WhatsApp acknowledgement is private and marked sent only after re
   const db=new Database(path.join(dir,'auction.sqlite'));
   const fake=fakeBackend();
   const registry=new AuctionBidderRegistry(db,fake.whatsapp,true);
+  const clock=vi.spyOn(Date,'now');
   try {
+    // Exercise the pre-close delivery path independently of the actual build date.
+    clock.mockReturnValue(eventAt * 1000);
     registry.registerBid({messageId:'fresh1',chatId:'650000007@s.whatsapp.net',
       lot:'02',amount:950,at:Date.now(),verdict:'accepted'});
     expect(registry.status().noticeBreakdown).toMatchObject([{state:'pending',kind:'confirmation',count:1}]);
@@ -201,6 +204,7 @@ test('opted-in WhatsApp acknowledgement is private and marked sent only after re
     expect(fake.sent).toHaveLength(1);
   } finally {
     registry.stop();
+    clock.mockRestore();
     db.close();
     rmSync(dir,{recursive:true,force:true});
   }
