@@ -11,6 +11,35 @@ const months = ['January','February','March','April','May','June','July','August
 const zone = 'Asia/Kuala_Lumpur';
 const POLL_MS = 30_000;
 const MAX_AGE_MS = 15*60_000;
+const REPLACEMENT_CONTEXT_MS = 3*60*60_000;
+export function isReplacementRequest(body:string):boolean {
+  const text=body.toLowerCase().replace(/[’]/g,"'").replace(/\s+/g,' ').trim();
+  const access=/\b(?:pin|passcode|password|code|door\s*(?:lock|code)|access)\b/.test(text);
+  const request=/\b(?:new|another|replacement|different|fresh|resend|re[- ]?generate|extend|renew|reset|expired|expire|invalid|wrong|not working|doesn't work|does not work|cannot open|can't open|can't enter|cannot enter|cannot unlock|can't unlock|unable to|won't work|already expired)\b/.test(text);
+  const ask=/\b(?:please|can (?:you|u|we)|could (?:you|u)|need|send|give|generate|request)\b/.test(text);
+  const arrival=/\b(?:late|arrived|here now|at the (?:unit|door|apartment)|reached|outside|on site)\b/.test(text);
+  const lockedOut=/\b(?:can't|cannot|unable to|couldn't|could not|won't)\s+(?:get in|enter|open (?:the )?door|unlock)\b/.test(text);
+  const resolved=/\b(?:now works|working now|got in|managed to (?:enter|open)|already inside|can enter now|opened successfully)\b/.test(text);
+  return !resolved && ((access && request) || (access && arrival && ask) || lockedOut);
+}
+/** Look back only to the most recent earlier owner PIN, so one emergency
+ * request cannot suppress future unprompted cleaning schedules. */
+export function isRequestedReplacement(messages:SimpleMessage[],candidate:SimpleMessage,group:string):boolean {
+  const at=candidate.timestamp;
+  const prior=messages.filter(m=>m.chatId===group && m.type==='chat' &&
+    Number.isFinite(m.timestamp) && m.timestamp<at && m.timestamp*1000>=at*1000-REPLACEMENT_CONTEXT_MS)
+    .sort((a,b)=>b.timestamp-a.timestamp);
+  // An exact reply to a recent cleaner request also works when several
+  // intervening messages were exchanged.
+  const quote=candidate.quotedMessage?.text;
+  if(quote && isReplacementRequest(quote) &&
+    prior.some(m=>!m.fromMe && m.body.trim()===quote.trim())) return true;
+  for(const m of prior) {
+    if(m.fromMe && parseIglooPin(m.body)) break;
+    if(!m.fromMe && isReplacementRequest(m.body)) return true;
+  }
+  return false;
+}
 
 function parseStamp(value:string):number|null {
   const m=value.trim().match(/^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),\s+([A-Za-z]+)\s+(\d{1,2}),\s+(\d{4})\s+\[(\d{1,2}):(\d{2})\s+(AM|PM)\]\s+UTC\+0?8(?::00)?$/i);
@@ -100,6 +129,7 @@ export class CleaningScheduleMonitor {
   private running=false;
   private activatedAt:number;
   private count=0;
+  private replacementCount=0;
   constructor(private readonly backend:WhatsAppBackend,private readonly opts:ScheduleOptions){
     mkdirSync(path.dirname(opts.dbPath),{recursive:true,mode:0o700});
     this.db=new Database(opts.dbPath);
@@ -123,7 +153,7 @@ export class CleaningScheduleMonitor {
     if(this.timer) clearInterval(this.timer);
     if(!this.running)this.db.close();
   }
-  status(){return {mode:this.opts.mode,formatted:this.count,running:!this.stopped};}
+  status(){return {mode:this.opts.mode,formatted:this.count,replacementsSkipped:this.replacementCount,running:!this.stopped};}
   private async sweep():Promise<void>{
     if(this.running||this.stopped||!this.backend.isAuthenticated())return;
     this.running=true;
@@ -141,6 +171,11 @@ export class CleaningScheduleMonitor {
         const id=createHash('sha256').update([this.opts.group,this.opts.mode,window.pin,window.start,window.end].join('|')).digest('hex');
         const claim=this.db.prepare("INSERT OR IGNORE INTO cleaning_schedule_seen VALUES (?, 'claimed')").run(id);
         if(!claim.changes)continue;
+        if(isRequestedReplacement(messages,m,this.opts.group)){
+          this.db.prepare("UPDATE cleaning_schedule_seen SET state='replacement_skipped' WHERE id=?").run(id);
+          this.replacementCount++;
+          continue;
+        }
         try{
           if(this.opts.mode==='live'){
             const cabinet=lastCabinet(messages,this.opts.group,this.opts.unit,m.timestamp);
