@@ -124,6 +124,16 @@ export class CleaningPhotoMonitor {
     this.sweepTimer=setInterval(()=>{void this.sweep();},SWEEP_MS);
     this.sweepTimer.unref?.();
     log.info('Cleaning photo monitor started ('+this.opts.mode+')');
+    void this.checkVisionAccess();
+  }
+  private async checkVisionAccess(): Promise<void> {
+    try {
+      const response=await fetch('https://api.openai.com/v1/models/'+encodeURIComponent(this.opts.model),{
+        headers:{Authorization:'Bearer '+this.opts.apiKey},signal:AbortSignal.timeout(15_000)
+      });
+      if(response.ok) log.info('Cleaning monitor: vision model access verified');
+      else {this.lastError='Vision model access failed (HTTP '+response.status+')';log.warn('Cleaning monitor: '+this.lastError);}
+    } catch {this.lastError='Vision model access check failed';log.warn('Cleaning monitor: '+this.lastError);}
   }
   stop(): void {
     this.stopped=true;
@@ -313,7 +323,7 @@ export function cleaningMonitorFromEnv(backend:WhatsAppBackend):CleaningPhotoMon
   const apiKey=process.env.CLEANER_API_KEY||process.env.OPENAI_API_KEY||'';
   const model=process.env.CLEANER_VISION_MODEL||'';
   if(!/^[0-9-]+@g\.us$/.test(group)||!senders.size||!checklist||!apiKey||!model) {
-    log.warn('Cleaning monitor disabled: missing required private configuration');
+    log.warn('Cleaning monitor disabled: missing configuration: '+[!(/^[0-9-]+@g\.us$/.test(group))?'CLEANER_GROUP_JID':'',!senders.size?'CLEANER_SENDER_IDS':'',!checklist?'CLEANER_CHECKLIST':'',!apiKey?'CLEANER_API_KEY or OPENAI_API_KEY':'',!model?'CLEANER_VISION_MODEL':''].filter(Boolean).join(', '));
     return undefined;
   }
   return new CleaningPhotoMonitor(backend,{group,senders,checklist,apiKey,model,
