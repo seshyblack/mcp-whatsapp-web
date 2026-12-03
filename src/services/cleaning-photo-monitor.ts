@@ -48,6 +48,9 @@ function safeList(v: unknown): string[] {
 export function formatCleaningReply(stage: Stage, review: Review, final: boolean, lost: number): string {
   const lines = ['*Cleaning photo review — ' + (stage==='before'?'BEFORE':stage==='after'?'AFTER':'stage not confirmed') + '*'];
   if (stage==='unknown') {
+    if (review.issues.length) lines.push('Visible issues to check:',...review.issues.map(x=>'• '+x));
+    else lines.push('No obvious issue identified in the photos reviewed.');
+    if (lost) lines.push('Could not open '+lost+' photo(s). Please resend.');
     lines.push('Please confirm whether these are BEFORE or AFTER cleaning photos.');
     return lines.join('\n');
   }
@@ -203,7 +206,7 @@ export class CleaningPhotoMonitor {
             'For a final review identify every required photo that is missing, obstructed, too blurry or insufficient, and list required tasks not verifiable by photos (including smells, fresh linen, drying, appliance operation and final switches). '+
             'Do not claim that an invisible task was completed, and do not grant permission to leave. Do not infer liquid quantities if they cannot be seen. '+
             'Do not demand deep-clean tasks unless explicitly part of this session. Checklist:\n'+this.opts.checklist}]},
-          {role:'user',content:[{type:'input_text',text:'Stage: '+stage+'. Final review: '+String(final)+'. Photos are supplied in chronological order. Review these photos only.'},
+          {role:'user',content:[{type:'input_text',text:'Stage: '+stage+'. Final review: '+String(final)+'. Photos are supplied in chronological order. Review these photos only. If a newer photo clearly shows the same area and a corrected issue, use the newer evidence. If stage is unknown, describe visible issues without assuming whether cleaning is completed.'},
             ...photos.map(p=>({type:'input_image',image_url:'data:image/jpeg;base64,'+p.data,detail:'high'}))]}
         ],
         text:{format:{type:'json_schema',name:'cleaning_review',strict:true,schema:{
@@ -234,10 +237,6 @@ export class CleaningPhotoMonitor {
     const stage=this.stage;
     const photos=(final?this.photos:batch).filter(p=>p.stage===stage);
     if(!photos.length&&!lost&&!final) return;
-    if(stage==='unknown') {
-      await this.reply('Cleaning photo review: please type BEFORE or AFTER before sending the relevant photos, so I can review the correct stage.');
-      return;
-    }
     if(!photos.length) {
       await this.reply('I could not open or verify the required '+stage.toUpperCase()+' photos. Please resend clear photos. The owner must check them before you leave.');
       return;
