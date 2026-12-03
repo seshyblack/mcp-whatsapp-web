@@ -146,7 +146,7 @@ export class CleaningScheduleMonitor {
     if(this.timer||this.stopped)return;
     this.timer=setInterval(()=>{void this.sweep();},POLL_MS);
     this.timer.unref?.();
-    log.info('Cleaning PIN formatter started ('+this.opts.mode+')');
+    log.warn('Cleaning PIN formatter started ('+this.opts.mode+')');
   }
   stop():void {
     this.stopped=true;
