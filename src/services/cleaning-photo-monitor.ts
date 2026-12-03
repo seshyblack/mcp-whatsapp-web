@@ -112,6 +112,8 @@ export class CleaningPhotoMonitor {
   private reviewed = 0;
   private lastReview = 0;
   private lastError = '';
+  private visionReady = false;
+  private fallbackNotified = false;
   constructor(private readonly whatsapp: WhatsAppBackend, private readonly opts: Options) {
     mkdirSync(path.dirname(opts.dbPath), {recursive:true,mode:0o700});
     this.db = new Database(opts.dbPath);
@@ -124,15 +126,16 @@ export class CleaningPhotoMonitor {
     this.unsubscribe = this.whatsapp.onIncomingMessage?.(m=>this.receive(m));
     this.sweepTimer=setInterval(()=>{void this.sweep();},SWEEP_MS);
     this.sweepTimer.unref?.();
-    log.info('Cleaning photo monitor started ('+this.opts.mode+')');
+    log.warn('Cleaning SOP monitor started ('+this.opts.mode+'); vision configuration: '+(this.opts.apiKey?'present':'missing'));
     void this.checkVisionAccess();
   }
   private async checkVisionAccess(): Promise<void> {
+    if(!this.opts.apiKey) {this.lastError='Vision API credential missing';return;}
     try {
       const response=await fetch('https://api.openai.com/v1/models/'+encodeURIComponent(this.opts.model),{
         headers:{Authorization:'Bearer '+this.opts.apiKey},signal:AbortSignal.timeout(15_000)
       });
-      if(response.ok) log.info('Cleaning monitor: vision model access verified');
+      if(response.ok) {this.visionReady=true;this.lastError='';log.warn('Cleaning monitor: vision model access verified');}
       else {this.lastError='Vision model access failed (HTTP '+response.status+')';log.warn('Cleaning monitor: '+this.lastError);}
     } catch {this.lastError='Vision model access check failed';log.warn('Cleaning monitor: '+this.lastError);}
   }
@@ -146,7 +149,7 @@ export class CleaningPhotoMonitor {
   }
   status() {
     return {mode:this.opts.mode, running:!this.stopped, stage:this.stage, reviewed:this.reviewed,
-      lastReview:this.lastReview||null, lastError:this.lastError||null, pendingPhotos:this.batch.length, sopState:this.sopState};
+      lastReview:this.lastReview||null, lastError:this.lastError||null, pendingPhotos:this.batch.length, sopState:this.sopState, visionConfigured:!!this.opts.apiKey, visionReady:this.visionReady};
   }
   private receive(m: SimpleMessage): void {
     if (this.stopped || !eligiblePhotoMessage(m,this.opts,this.startedAt-1000,Date.now())) return;
@@ -166,7 +169,7 @@ export class CleaningPhotoMonitor {
     } finally { this.sweeping=false; }
   }
   private reset(): void {
-    this.photos=[];this.batch=[];this.totalLost=0;this.sopState='not_asked';this.sopAskedAt=0;this.sopNotes=[];
+    this.photos=[];this.batch=[];this.totalLost=0;this.sopState='not_asked';this.sopAskedAt=0;this.sopNotes=[];this.fallbackNotified=false;
     this.batchStarted=0;this.stage='unknown';
     if(this.timer) clearTimeout(this.timer);
     this.timer=undefined;
@@ -302,6 +305,14 @@ export class CleaningPhotoMonitor {
     const lost=this.totalLost;
     this.batch=[];
     const photos=this.photos;
+    if(!this.opts.apiKey) {
+      this.lastError='Vision API credential missing';
+      if(!this.fallbackNotified) {
+        await this.reply('Thank you for your reply. Automatic photo inspection is currently unavailable. Please send all required photos and wait for the owner’s approval.');
+        this.fallbackNotified=true;
+      }
+      return;
+    }
     if(!photos.some(p=>p.stage!=='before')) {
       await this.reply('Thank you for your reply. I still need clear AFTER cleaning photos to verify the work. Please send them here before leaving.');
       return;
@@ -312,7 +323,7 @@ export class CleaningPhotoMonitor {
       if(this.stopped)return;
       if(this.opts.mode==='live') saveCleaningFocus(this.db,this.opts.group,
         combineFocus(getCleaningFocus(this.db,this.opts.group),review.resolved||[],[...review.issues,...review.missing]));
-      this.reviewed++;this.lastReview=Date.now();this.lastError='';
+      this.visionReady=true;this.reviewed++;this.lastReview=Date.now();this.lastError='';
       await this.reply(formatCleaningReply('after',review,true,lost));
     } catch {
       this.lastError='Vision review or reply failed';
@@ -328,8 +339,8 @@ export function cleaningMonitorFromEnv(backend:WhatsAppBackend):CleaningPhotoMon
   const checklist=process.env.CLEANER_CHECKLIST||'';
   const apiKey=process.env.CLEANER_API_KEY||process.env.OPENAI_API_KEY||'';
   const model=process.env.CLEANER_VISION_MODEL||'';
-  if(!/^[0-9-]+@g\.us$/.test(group)||!senders.size||!checklist||!apiKey||!model) {
-    log.warn('Cleaning monitor disabled: missing configuration: '+[!(/^[0-9-]+@g\.us$/.test(group))?'CLEANER_GROUP_JID':'',!senders.size?'CLEANER_SENDER_IDS':'',!checklist?'CLEANER_CHECKLIST':'',!apiKey?'CLEANER_API_KEY or OPENAI_API_KEY':'',!model?'CLEANER_VISION_MODEL':''].filter(Boolean).join(', '));
+  if(!/^[0-9-]+@g\.us$/.test(group)||!senders.size||!checklist||!model) {
+    log.warn('Cleaning monitor disabled: missing configuration: '+[!(/^[0-9-]+@g\.us$/.test(group))?'CLEANER_GROUP_JID':'',!senders.size?'CLEANER_SENDER_IDS':'',!checklist?'CLEANER_CHECKLIST':'',!model?'CLEANER_VISION_MODEL':''].filter(Boolean).join(', '));
     return undefined;
   }
   return new CleaningPhotoMonitor(backend,{group,senders,checklist,apiKey,model,
