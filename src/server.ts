@@ -27,6 +27,7 @@ import { registerCampaignTools } from './tools/campaigns.js';
 import { registerCatalogTools } from './tools/catalog.js';
 import { AuctionSweepMonitor } from './services/auction-monitor.js';
 import { CleaningPhotoMonitor, cleaningMonitorFromEnv } from './services/cleaning-photo-monitor.js';
+import { CleaningScheduleMonitor, cleaningScheduleFromEnv } from './services/cleaning-schedule.js';
 import { ownerGuard } from './auth/owner.js';
 import { campaignRouter } from './auth/campaign-page.js';
 
@@ -49,6 +50,7 @@ export class WhatsAppMcpServer {
   private campaigns!: CampaignStore;
   private auctionMonitor?: AuctionSweepMonitor;
   private cleaningMonitor?: CleaningPhotoMonitor;
+  private cleaningSchedule?: CleaningScheduleMonitor;
 
   constructor(whatsapp?: WhatsAppBackend) {
     if (whatsapp) this.whatsapp = whatsapp;
@@ -82,6 +84,10 @@ export class WhatsAppMcpServer {
       content: [{ type: 'text', text: JSON.stringify(this.cleaningMonitor!.status()) }],
     }));
 
+    if (this.cleaningSchedule) server.tool('cleaning_schedule_status', async () => ({
+      content: [{ type: 'text', text: JSON.stringify(this.cleaningSchedule!.status()) }],
+    }));
+
     server.tool('ping', async () => ({
       content: [{ type: 'text', text: 'pong' }],
     }));
@@ -113,6 +119,12 @@ export class WhatsAppMcpServer {
       this.cleaningMonitor?.start();
     } catch {
       log.warn('Cleaning photo monitor could not start; WhatsApp service will continue.');
+    }
+    try {
+      this.cleaningSchedule = cleaningScheduleFromEnv(this.whatsapp);
+      this.cleaningSchedule?.start();
+    } catch {
+      log.warn('Cleaning PIN formatter could not start; WhatsApp service will continue.');
     }
     if (this.whatsapp.backend === 'webjs') {
       this.browserProcessManager = new BrowserProcessManager();
@@ -362,6 +374,8 @@ export class WhatsAppMcpServer {
       this.auctionMonitor = undefined;
       this.cleaningMonitor?.stop();
       this.cleaningMonitor = undefined;
+      this.cleaningSchedule?.stop();
+      this.cleaningSchedule = undefined;
       await this.whatsapp?.destroy();
     } finally {
       await this.closeTransports();
