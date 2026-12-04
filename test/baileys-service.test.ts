@@ -157,6 +157,38 @@ describe('Baileys lifecycle and authentication (offline)', () => {
     expect(restored.configs[0].auth.creds.registered).toBe(false);
   });
 
+  it('preserves registered credentials and access on a recoverable status 500', async () => {
+    vi.useFakeTimers();
+    const { service, sockets, configs, socket } = await connected();
+    const invalidated = vi.fn();
+    service.onSessionInvalidated(invalidated);
+    socket.ev.emit('creds.update', { registered: true, me: { id: user } });
+    sync(socket, [oldMessage()]);
+    close(socket, DisconnectReason.badSession);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+    expect(configs[1].auth.creds.registered).toBe(true);
+    expect(configs[1].auth.creds.me?.id).toBe(user);
+    expect(invalidated).not.toHaveBeenCalled();
+    expect(service.getStatus().history.messageCount).toBe(1);
+    sockets[1].ev.emit('connection.update', { connection: 'open' });
+    expect(service.isAuthenticated()).toBe(true);
+  });
+
+  it('keeps recovering a registered session beyond the unpaired retry limit', async () => {
+    vi.useFakeTimers();
+    const { service, sockets, configs, socket } = await connected();
+    socket.ev.emit('creds.update', { registered: true });
+    for (let attempt = 0; attempt < 10; attempt++) {
+      close(sockets[sockets.length - 1], DisconnectReason.connectionLost);
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+    expect(sockets).toHaveLength(11);
+    expect(configs[10].auth.creds.registered).toBe(true);
+    sockets[10].ev.emit('connection.update', { connection: 'open' });
+    expect(service.isAuthenticated()).toBe(true);
+  });
+
   it('limits repeated reconnects and suppresses stale socket callbacks', async () => {
     vi.useFakeTimers();
     const { service, sockets } = await connected();
