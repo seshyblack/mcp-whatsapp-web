@@ -8,7 +8,11 @@ import { DisconnectReason, type UserFacingSocketConfig, type WAMessage, type WAM
 import { BaileysService, decodeMessageId, encodeMessageId, type BaileysSocket } from '../src/services/baileys.js';
 import { BaileysStore } from '../src/services/baileys-store.js';
 
-vi.mock('../src/utils/logger.js', () => ({ log: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('../src/utils/logger.js', async () => {
+  const { default: pino } = await import('pino');
+  const log = pino({ level: 'silent' });
+  return { log };
+});
 
 const services: BaileysService[] = [];
 const directories: string[] = [];
