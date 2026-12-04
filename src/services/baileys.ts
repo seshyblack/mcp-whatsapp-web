@@ -265,16 +265,23 @@ export class BaileysService implements WhatsAppBackend {
         const error = update.lastDisconnect?.error;
         const code = (error as { output?: { statusCode?: number } } | undefined)?.output?.statusCode;
         log.warn(`WhatsApp connection closed (status ${code ?? 'unknown'}; registered=${state.creds.registered}; retry=${this.reconnectAttempts}).`);
-        if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession || code === DisconnectReason.forbidden) {
-          this.invalidateSession(`WhatsApp session was invalidated (${code}). Pair this backend again.`, code !== DisconnectReason.forbidden);
-        } else if (code === DisconnectReason.connectionReplaced || code === DisconnectReason.multideviceMismatch) {
+        // Baileys also maps generic stream errors (including missing ACKs) to
+        // badSession/500. They do not prove the linked device was logged out.
+        // Never erase a registered session or revoke its MCP grants on a 500.
+        if (code === DisconnectReason.loggedOut) {
+          this.invalidateSession(`WhatsApp session was invalidated (${code}). Pair this backend again.`, true);
+        } else if (code === DisconnectReason.forbidden || code === DisconnectReason.connectionReplaced || code === DisconnectReason.multideviceMismatch) {
           this.stopped = true;
           this.terminalError = new Error(`WhatsApp connection stopped (${code}). Resolve the linked-device conflict, then restart the server.`);
           this.cancelReconnect();
           this.closeSocket();
         } else {
           this.closeSocket();
-          this.scheduleReconnect(intent, code === DisconnectReason.restartRequired);
+          if (code === DisconnectReason.badSession) {
+            const streamAck = error instanceof Error && /stream errored\s*\(ack\)/i.test(error.message);
+            log.warn(`WhatsApp status 500; preserving saved credentials and retrying (streamAck=${streamAck}).`);
+          }
+          this.scheduleReconnect(intent, code === DisconnectReason.restartRequired, state.creds.registered);
         }
       }
     });
@@ -379,15 +386,19 @@ export class BaileysService implements WhatsAppBackend {
     }
   }
 
-  private scheduleReconnect(intent: number, restartRequired: boolean): void {
+  private scheduleReconnect(intent: number, restartRequired: boolean, registered: boolean): void {
     if (this.stopped || this.reconnectTimer) return;
-    if (this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
+    // Unpaired QR flows are bounded; an already linked device should recover
+    // from a longer outage without requiring a human to restart the server.
+    if (!registered && this.reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       this.stopped = true;
       this.terminalError = new Error('Baileys reconnect attempts exhausted. Check connectivity and restart the server.');
       this.closeSocket();
       return;
     }
-    const delay = restartRequired ? 100 : Math.min((this.deps.reconnectDelayMs ?? 1_000) * 2 ** this.reconnectAttempts, 60_000);
+    const delay = restartRequired && this.reconnectAttempts === 0
+      ? 100
+      : Math.min((this.deps.reconnectDelayMs ?? 1_000) * 2 ** Math.min(this.reconnectAttempts, 16), 60_000);
     this.reconnectAttempts++;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
@@ -398,7 +409,7 @@ export class BaileysService implements WhatsAppBackend {
       }).catch(error => {
         if (this.stopped || this.intent !== intent) return;
         log.warn('Baileys reconnect failed:', error);
-        this.scheduleReconnect(intent, false);
+        this.scheduleReconnect(intent, false, registered);
       });
     }, delay);
     this.reconnectTimer.unref?.();
