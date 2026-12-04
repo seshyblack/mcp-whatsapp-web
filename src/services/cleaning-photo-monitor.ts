@@ -5,6 +5,7 @@ import path from 'node:path';
 import sharp from 'sharp';
 import type { SimpleMessage, WhatsAppBackend } from './backend.js';
 import { log } from '../utils/logger.js';
+import { CleaningReportEvents, REPORT_GROUP } from './cleaning-report-events.js';
 import { combineFocus, getCleaningFocus, saveCleaningFocus } from './cleaning-schedule.js';
 
 type Stage = 'unknown' | 'before' | 'after';
@@ -93,6 +94,7 @@ export function formatCleaningReply(stage: Stage, review: Review, final: boolean
 /** This monitor is opt-in; config and credentials remain in the private host environment. */
 export class CleaningPhotoMonitor {
   private db: Database.Database;
+  private reportEvents?: CleaningReportEvents;
   private startedAt = Date.now();
   private lastActivity = 0;
   private stage: Stage = 'unknown';
@@ -118,6 +120,7 @@ export class CleaningPhotoMonitor {
     mkdirSync(path.dirname(opts.dbPath), {recursive:true,mode:0o700});
     this.db = new Database(opts.dbPath);
     this.db.pragma('journal_mode = WAL');
+    if (opts.group === REPORT_GROUP) this.reportEvents = new CleaningReportEvents(this.db, opts.senders, SOP_CONFIRMATION_QUESTION, sopAnswer);
     this.db.exec('CREATE TABLE IF NOT EXISTS cleaning_seen (fingerprint TEXT PRIMARY KEY, received_at INTEGER NOT NULL)');
     this.db.prepare('DELETE FROM cleaning_seen WHERE received_at < ?').run(Date.now()-7*24*60*60_000);
   }
@@ -149,7 +152,7 @@ export class CleaningPhotoMonitor {
   }
   status() {
     return {mode:this.opts.mode, running:!this.stopped, stage:this.stage, reviewed:this.reviewed,
-      lastReview:this.lastReview||null, lastError:this.lastError||null, pendingPhotos:this.batch.length, sopState:this.sopState, visionConfigured:!!this.opts.apiKey, visionReady:this.visionReady};
+      lastReview:this.lastReview||null, lastError:this.lastError||null, pendingPhotos:this.batch.length, sopState:this.sopState, visionConfigured:!!this.opts.apiKey, visionReady:this.visionReady, reportEvents:this.reportEvents?.status() ?? null};
   }
   private receive(m: SimpleMessage): void {
     if (this.stopped || !eligiblePhotoMessage(m,this.opts,this.startedAt-1000,Date.now())) return;
@@ -164,6 +167,10 @@ export class CleaningPhotoMonitor {
     try {
       const messages=await this.whatsapp.getMessages(this.opts.group,120);
       for(const m of messages.sort((a,b)=>a.timestamp-b.timestamp)) this.receive(m);
+      if (!this.stopped && this.reportEvents) {
+        try { await this.reportEvents.observe(messages, limit=>this.whatsapp.getMessages(this.opts.group,limit)); }
+        catch { log.warn('N1106 report event queue could not refresh; will retry on the existing recovery sweep'); }
+      }
     } catch {
       this.lastError='Group sweep failed';
     } finally { this.sweeping=false; }
